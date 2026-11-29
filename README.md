@@ -1,5 +1,7 @@
 # matn-chin.ir uptime monitor
 
+[![uptime](https://github.com/mavidev93/matn-chin-uptime/actions/workflows/uptime.yml/badge.svg)](https://github.com/mavidev93/matn-chin-uptime/actions/workflows/uptime.yml)
+
 External uptime checks for the `matn-chin.ir` stack, run from GitHub Actions
 runners every 5 minutes. Nothing runs on the production server, so a dead host,
 a dead container, a bad TLS certificate, or a broken Traefik route all show up
@@ -39,4 +41,5 @@ monitor lives here and stays out of the application repo's budget.
 - GitHub's scheduler is best effort: runs can be delayed by several minutes under
   load, so treat detection latency as minutes, not seconds.
 - GitHub disables scheduled workflows after 60 days without repository activity.
-  If checks ever stop, push any commit (or re-enable the workflow) to restart them.
+  The `keepalive` job commits `heartbeat.txt` once a month to prevent that. If
+  the cron ever does stop, re-enable the workflow from the Actions tab.

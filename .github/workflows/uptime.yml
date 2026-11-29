@@ -12,7 +12,7 @@ on:
             default: false
 
 permissions:
-   contents: read
+   contents: write
    issues: write
 
 concurrency:
@@ -31,6 +31,9 @@ jobs:
       name: Probe public endpoints
       runs-on: ubuntu-latest
       timeout-minutes: 10
+      permissions:
+         contents: read
+         issues: write
       steps:
          - name: Check endpoints
            id: check
@@ -171,3 +174,31 @@ jobs:
             else
               echo "No open incident."
             fi
+
+   keepalive:
+      # GitHub disables scheduled workflows after 60 days without repository
+      # activity. One commit per month keeps the cron alive, so the monitor
+      # cannot go quiet without anyone noticing.
+      name: Keep the schedule alive
+      if: github.event_name == 'schedule'
+      runs-on: ubuntu-latest
+      timeout-minutes: 5
+      steps:
+         - name: Checkout
+           uses: actions/checkout@v4
+
+         - name: Touch the heartbeat once a month
+           run: |
+            set -euo pipefail
+            month="$(date -u +%Y-%m)"
+            current="$(cat heartbeat.txt 2>/dev/null || echo none)"
+            if [ "$current" = "$month" ]; then
+              echo "heartbeat already $month"
+              exit 0
+            fi
+            echo "$month" > heartbeat.txt
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add heartbeat.txt
+            git commit -m "Keepalive $month"
+            git push
