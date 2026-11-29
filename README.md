@@ -10,8 +10,8 @@ notifies the owner by email.
 | --- | --- |
 | `https://matn-chin.ir/health` | HTTP 200 and body contains `"status":"ok"` |
 | `https://matn-chin.ir/` | HTTP 200 |
-| `https://www.matn-chin.ir/` | HTTP 200 |
-| `https://dokpoly.matn-chin.ir/` | HTTP 200 or a redirect to `/login` |
+| `https://www.matn-chin.ir/` | redirect chain ends in HTTP 200 (www 301s to the apex) |
+| `https://dokpoly.matn-chin.ir/` | redirect chain ends in 200, 401, or 403 (panel or its login page) |
 
 Each check is retried 3 times, 15 seconds apart, so a single dropped connection
 does not page anyone.

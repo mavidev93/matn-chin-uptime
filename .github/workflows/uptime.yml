@@ -47,14 +47,20 @@ jobs:
             failed=0
             details=""
 
-            # check <label> <url> <expected-code-regex> [body-must-contain]
+            # check <label> <url> <expected-code-regex> [body-must-contain] [follow]
+            # "follow" accepts a redirect chain and judges the final response,
+            # which is what a browser sees. Without it a redirect counts as the
+            # answer.
             check() {
-              label="$1"; url="$2"; expect="$3"; needle="${4:-}"
+              label="$1"; url="$2"; expect="$3"; needle="${4:-}"; follow="${5:-}"
               code=000; body=""; attempt_used=0
+              redirect_flag="--max-redirs 0"
+              [ "$follow" = "follow" ] && redirect_flag="-L --max-redirs 5"
               for attempt in 1 2 3; do
                 attempt_used="$attempt"
                 f="$RUNNER_TEMP/body.$attempt"
-                code="$(curl -sS --max-time 20 --max-redirs 0 -o "$f" -w '%{http_code}' "$url" 2>"$RUNNER_TEMP/err.$attempt")" || code=000
+                # shellcheck disable=SC2086
+                code="$(curl -sS --max-time 20 $redirect_flag -o "$f" -w '%{http_code}' "$url" 2>"$RUNNER_TEMP/err.$attempt")" || code=000
                 body="$(cat "$f" 2>/dev/null || true)"
                 ok=1
                 printf '%s' "$code" | grep -Eq "^($expect)$" || ok=0
@@ -86,9 +92,11 @@ jobs:
             echo "Probing from $(curl -s --max-time 10 https://api.ipify.org || echo 'runner')"
             check "site /health" "$SITE_HEALTH" "200" '"status":"ok"'
             check "site /"        "$SITE_ROOT"   "200"
-            check "www /"         "$SITE_WWW"    "200"
-            # The panel may answer 200 on / or redirect to /login.
-            check "panel /"       "$PANEL"       "200|301|302|307|308"
+            # www is a deliberate 301 to the apex; judge the final page.
+            check "www /"         "$SITE_WWW"    "200" "" follow
+            # The panel redirects to /login when it is reachable; a 401/403 also
+            # means the app answered. A 502/503/000 means it did not.
+            check "panel /"       "$PANEL"       "200|401|403" "" follow
 
             if [ "${SIMULATE_FAILURE:-false}" = "true" ]; then
               echo "| simulated | down | - | **FAIL** |" >> "$summary"
