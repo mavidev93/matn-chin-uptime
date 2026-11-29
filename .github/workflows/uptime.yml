@@ -1,0 +1,165 @@
+name: Uptime
+
+on:
+   schedule:
+      # Every 5 minutes. GitHub's minimum interval for scheduled workflows.
+      - cron: '*/5 * * * *'
+   workflow_dispatch:
+      inputs:
+         simulate_failure:
+            description: 'Force a DOWN result to test the alert path'
+            type: boolean
+            default: false
+
+permissions:
+   contents: read
+   issues: write
+
+concurrency:
+   group: uptime
+   cancel-in-progress: false
+
+env:
+   # Kept as workflow-level constants so the checks are readable below.
+   SITE_HEALTH: https://matn-chin.ir/health
+   SITE_ROOT: https://matn-chin.ir/
+   SITE_WWW: https://www.matn-chin.ir/
+   PANEL: https://dokpoly.matn-chin.ir/
+
+jobs:
+   probe:
+      name: Probe public endpoints
+      runs-on: ubuntu-latest
+      timeout-minutes: 10
+      steps:
+         - name: Check endpoints
+           id: check
+           env:
+            SIMULATE_FAILURE: ${{ inputs.simulate_failure }}
+           run: |
+            set -uo pipefail
+
+            # Results table is published to the job summary either way.
+            summary="$RUNNER_TEMP/summary.md"
+            echo "| Check | Expected | Got | Result |" >> "$summary"
+            echo "|---|---|---|---|" >> "$summary"
+
+            failed=0
+            details=""
+
+            # check <label> <url> <expected-code-regex> [body-must-contain]
+            check() {
+              label="$1"; url="$2"; expect="$3"; needle="${4:-}"
+              code=000; body=""; attempt_used=0
+              for attempt in 1 2 3; do
+                attempt_used="$attempt"
+                f="$RUNNER_TEMP/body.$attempt"
+                code="$(curl -sS --max-time 20 --max-redirs 0 -o "$f" -w '%{http_code}' "$url" 2>"$RUNNER_TEMP/err.$attempt")" || code=000
+                body="$(cat "$f" 2>/dev/null || true)"
+                ok=1
+                printf '%s' "$code" | grep -Eq "^($expect)$" || ok=0
+                if [ "$ok" = "1" ] && [ -n "$needle" ]; then
+                  printf '%s' "$body" | grep -qF "$needle" || ok=0
+                fi
+                [ "$ok" = "1" ] && break
+                [ "$attempt" != "3" ] && sleep 15
+              done
+
+              if [ "$ok" = "1" ]; then
+                echo "| $label | $expect | $code | pass |" >> "$summary"
+                echo "PASS $label ($code)"
+              else
+                echo "| $label | $expect | $code | **FAIL** |" >> "$summary"
+                echo "FAIL $label (http $code) after $attempt_used attempt(s)"
+                if [ -s "$RUNNER_TEMP/err.$attempt" ]; then
+                  err="$(head -c 300 "$RUNNER_TEMP/err.$attempt")"
+                  echo "  curl: $err"
+                  details="${details}- **$label** — HTTP \`$code\`: \`$err\`"$'\n'
+                else
+                  body_snip="$(printf '%s' "$body" | head -c 300 | tr '\n' ' ')"
+                  details="${details}- **$label** — HTTP \`$code\`, unexpected body: \`$body_snip\`"$'\n'
+                fi
+                failed=$((failed + 1))
+              fi
+            }
+
+            echo "Probing from $(curl -s --max-time 10 https://api.ipify.org || echo 'runner')"
+            check "site /health" "$SITE_HEALTH" "200" '"status":"ok"'
+            check "site /"        "$SITE_ROOT"   "200"
+            check "www /"         "$SITE_WWW"    "200"
+            # The panel may answer 200 on / or redirect to /login.
+            check "panel /"       "$PANEL"       "200|301|302|307|308"
+
+            if [ "${SIMULATE_FAILURE:-false}" = "true" ]; then
+              echo "| simulated | down | - | **FAIL** |" >> "$summary"
+              details="${details}- **simulated failure** — manual workflow_dispatch test"$'\n'
+              failed=1
+            fi
+
+            {
+              echo "### Uptime check"
+              echo
+              cat "$summary"
+              if [ "$failed" != "0" ]; then
+                echo
+                echo "**$failed check(s) failed at $(date -u '+%Y-%m-%d %H:%M UTC')**"
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
+
+            # Multi-line value for the alert steps.
+            {
+              echo "detail<<EOF"
+              printf '%s' "$details"
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+            echo "failed=$failed" >> "$GITHUB_OUTPUT"
+            echo "stamp=$(date -u '+%Y-%m-%d %H:%M UTC')" >> "$GITHUB_OUTPUT"
+
+            exit "$([ "$failed" = "0" ] && echo 0 || echo 1)"
+
+         - name: Open or update the incident issue
+           if: failure()
+           env:
+            GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            GH_REPO: ${{ github.repository }}
+            DETAIL: ${{ steps.check.outputs.detail }}
+            STAMP: ${{ steps.check.outputs.stamp }}
+           run: |
+            set -uo pipefail
+            gh label create uptime --color B60205 \
+              --description "Automated uptime alert" --force >/dev/null 2>&1 || true
+
+            title="DOWN: matn-chin.ir failed its uptime check"
+            body="$(printf '%s\n' \
+              "@mavidev93 the public checks failed at **$STAMP**." \
+              "" \
+              "$DETAIL" \
+              "" \
+              "- run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+              "- last known-good tip: \`docker service ls\` on the node, then \`ss -lntp 'sport = :3000'\`" \
+              "" \
+              "This issue closes itself on the next passing check.")"
+
+            existing="$(gh issue list --state open --label uptime --limit 1 --json number --jq '.[0].number // empty')"
+            if [ -n "$existing" ]; then
+              echo "Incident issue #$existing already open; adding a note."
+              gh issue comment "$existing" --body "Still failing at **$STAMP**."
+            else
+              gh issue create --title "$title" --body "$body" --label uptime
+            fi
+
+         - name: Close the incident issue
+           if: success()
+           env:
+            GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            GH_REPO: ${{ github.repository }}
+            STAMP: ${{ steps.check.outputs.stamp }}
+           run: |
+            set -uo pipefail
+            existing="$(gh issue list --state open --label uptime --limit 1 --json number --jq '.[0].number // empty')" || existing=""
+            if [ -n "$existing" ]; then
+              gh issue close "$existing" --comment "Recovered: all checks passed at **$STAMP**."
+              echo "Closed incident issue #$existing"
+            else
+              echo "No open incident."
+            fi
