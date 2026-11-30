@@ -152,6 +152,8 @@ async function openIncident(env, failures, at) {
       'This issue closes itself once two consecutive checks pass.',
    ].join('\n');
 
+   const payload = { title: ISSUE_TITLE, body };
+
    try {
       if (number) {
          await github(env, `/issues/${number}/comments`, {
@@ -161,13 +163,18 @@ async function openIncident(env, failures, at) {
          return number;
       }
 
-      const res = await github(env, '/issues', {
+      // The label lets the Actions backstop find and close this issue too. If it
+      // was deleted, file the issue without it rather than not at all.
+      let res = await github(env, '/issues', {
          method: 'POST',
-         body: JSON.stringify({ title: ISSUE_TITLE, body }),
+         body: JSON.stringify({ ...payload, labels: ['uptime'] }),
       });
+      if (res.status === 422) {
+         res = await github(env, '/issues', { method: 'POST', body: JSON.stringify(payload) });
+      }
       if (res.ok) return (await res.json()).number;
    } catch {
-      /* alerting failed; the cron will retry on the next transition */
+      /* alerting failed; the next run retries while state.issue is null */
    }
 
    return null;
@@ -218,6 +225,9 @@ async function run(env, trigger) {
          state.issue = await openIncident(env, failures, at);
          state.down = true;
          state.since = at;
+      } else if (state.down && state.issue === null) {
+         // GitHub was unreachable when the outage started; keep trying.
+         state.issue = await openIncident(env, failures, at);
       }
    }
 
